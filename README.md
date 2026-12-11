@@ -1,136 +1,134 @@
 # BepiPred3_Custom
 
-Versão otimizada do **BepiPred-3.0** (DTU Health Tech) usada pelo
-[EpiBuilder](https://github.com/labioinfoufsc/EpiBuilder), empacotada em Docker.
+An optimized build of **BepiPred-3.0** (DTU Health Tech) as used by
+[EpiBuilder](https://github.com/labioinfoufsc/EpiBuilder), packaged with Docker.
 
-Mesmas predições do original — **mesma interface de linha de comando**, com
-quatro flags novas e opcionais. No proteoma de referência de *Borrelia
-burgdorferi* (1273 proteínas, 374.142 resíduos) a versão otimizada ficou
-**2,19x mais rápida**, usou **3,7x menos RAM** e **deixou de escrever 39 GB em
-disco**, com desvio numérico na ordem de 10⁻⁶ e **zero** mudança de
-classificação de epítopo.
+Same predictions as the original — **same command-line interface**, plus four
+new optional flags. On the *Borrelia burgdorferi* reference proteome
+(1273 proteins, 374,142 residues) the optimized version ran **2.19x faster**,
+used **3.7x less RAM** and **stopped writing 39 GB to disk**, with numerical
+deviation on the order of 10⁻⁶ and **zero** changes in epitope classification.
 
-> ⚠️ Esta versão **não foi medida em GPU**. Veja [Estado da GPU](#estado-da-gpu).
-
----
-
-## Sumário
-
-- [O que mudou](#o-que-mudou)
-- [Compatibilidade](#compatibilidade)
-- [Build da imagem Docker](#build-da-imagem-docker)
-- [Uso](#uso)
-- [Parâmetros](#parâmetros)
-- [Resultados medidos](#resultados-medidos)
-- [Estado da GPU](#estado-da-gpu)
-- [Reproduzir o benchmark](#reproduzir-o-benchmark)
-- [Limitações conhecidas](#limitações-conhecidas)
-- [Procedência do código](#procedência-do-código)
-- [Licença e citação](#licença-e-citação)
+> ⚠️ This version **has not been measured on a GPU**. See [GPU status](#gpu-status).
 
 ---
 
-## O que mudou
+## Contents
 
-### 1. O encoder ESM-2 nunca ia para a GPU — o bug central
+- [What changed](#what-changed)
+- [Compatibility](#compatibility)
+- [Building the Docker image](#building-the-docker-image)
+- [Usage](#usage)
+- [Parameters](#parameters)
+- [Measured results](#measured-results)
+- [GPU status](#gpu-status)
+- [Reproducing the benchmark](#reproducing-the-benchmark)
+- [Known limitations](#known-limitations)
+- [Code provenance](#code-provenance)
+- [License and citation](#license-and-citation)
 
-No original, o modelo `esm2_t33_650M_UR50D` era carregado e colocado em
-`eval()`, mas **nunca recebia `.to(device)`**, e os `batch_tokens` ficavam na
-CPU. O transformer de 650 M de parâmetros rodava na CPU **mesmo com
-`--gpus all`**. A única coisa que ia para a GPU era o classificador FFNN, que
-é a parte trivial do custo.
+---
+
+## What changed
+
+### 1. The ESM-2 encoder never reached the GPU — the central bug
+
+In the original, the `esm2_t33_650M_UR50D` model was loaded and put into
+`eval()`, but **never received `.to(device)`**, and `batch_tokens` stayed on the
+CPU. The 650 M-parameter transformer always ran on the CPU, **even with
+`--gpus all`**. The only thing that went to the GPU was the FFNN classifier,
+which is the trivial part of the cost.
 
 ```python
-# antes
-model.eval()                                    # e nada mais
+# before
+model.eval()                                    # and nothing else
 
-# agora
+# now
 model = model.to(device=self.device, dtype=self.dtype)
 self.encoder_device = self.device
 self.encoder_dtype  = self.dtype
 ```
 
-### 2. Lotes por orçamento de tokens em vez de número fixo de sequências
+### 2. Token-budget batching instead of a fixed sequence count
 
-O original agrupava 10 sequências por lote, na ordem do FASTA. Como a atenção
-é O(L²) sobre o comprimento **do padding**, misturar uma proteína de 1800 aa
-com nove de 150 aa faz o lote inteiro custar como se fossem dez de 1800.
+The original grouped 10 sequences per batch, in FASTA order. Since attention is
+O(L²) in the **padded** length, mixing one 1800 aa protein with nine 150 aa ones
+makes the whole batch cost as much as ten 1800 aa sequences.
 
-Agora as sequências são ordenadas por comprimento e agrupadas por um teto de
-tokens. O desperdício de padding medido caiu de **2,30x para 1,10x**.
+Sequences are now sorted by length and grouped under a token ceiling. Measured
+padding waste dropped from **2.30x to 1.10x**.
 
-### 3. Os embeddings não vão mais para o disco
+### 3. Embeddings no longer go to disk
 
-O original escrevia um `.pt` por proteína em `/esm_encodings` e os relia em
-seguida. Pior: salvava uma **view** do tensor —
+The original wrote one `.pt` file per protein into `/esm_encodings` and read it
+back immediately. Worse, it saved a tensor **view**:
 
 ```python
-esm_representation = token_representations[i, 1 : tokens_len - 1]  # view
-torch.save(esm_representation, enc_path)   # serializa o STORAGE INTEIRO
+esm_representation = token_representations[i, 1 : tokens_len - 1]  # a view
+torch.save(esm_representation, enc_path)   # serializes the ENTIRE storage
 ```
 
-`torch.save` grava o storage subjacente completo, não a fatia. Cada arquivo
-carregava o tensor do lote todo, com padding. Resultado: **39,42 GB** escritos
-onde os embeddings reais ocupariam 1,92 GB — amplificação de 20x, e a causa do
-pico de 22 GB de RAM (page cache). Agora os embeddings são consumidos em
-memória e descartados; nada é escrito a menos que se peça `-keep_encodings`.
+`torch.save` writes the full underlying storage, not the slice. Each file
+therefore carried the whole padded batch tensor. The result: **39.42 GB** written
+where the actual embeddings would occupy 1.92 GB — a 20x amplification, and the
+cause of the 22 GB RAM peak (page cache). Embeddings are now consumed in memory
+and discarded; nothing is written unless you ask for `-keep_encodings`.
 
-Isso importa em escala: para um proteoma como o de *Leishmania* (8045
-proteínas, 5,1 M aa) o caminho antigo escreveria da ordem de **500 GB** — e em
-`/esm_encodings`, que é a camada de escrita do container, não um volume
-montado.
+This matters at scale: for a proteome like *Leishmania* (8045 proteins, 5.1 M aa)
+the old path would write on the order of **500 GB** — into `/esm_encodings`,
+which is the container's write layer, not a mounted volume.
 
-### 4. Os 5 modelos do ensemble são carregados uma vez
+### 4. The 5 ensemble models are loaded once
 
-Os cinco folds eram desserializados do disco **dentro do laço por sequência**:
-1273 proteínas × 5 modelos = 6365 `torch.load`. Agora são carregados uma vez.
+The five folds were deserialized from disk **inside the per-sequence loop**:
+1273 proteins × 5 models = 6365 `torch.load` calls. They are now loaded once.
 
-### 5. Plano de execução em duas fases, com fallback para OOM
+### 5. Two-phase execution plan with OOM fallback
 
-Sequências acima de um limite derivado da VRAM disponível são separadas e
-rodadas na CPU depois que a GPU termina as demais; o encoder é movido para a
-CPU **uma única vez**. Se um lote estourar a VRAM, ele é refeito sequência por
-sequência, e as que ainda não couberem são adiadas para a fase de CPU. O
-objetivo é nunca abortar por OOM num cartão pequeno.
+Sequences above a VRAM-derived length threshold are set aside and run on the CPU
+after the GPU finishes the rest; the encoder moves to the CPU **exactly once**.
+If a batch exceeds VRAM, it is retried one sequence at a time, and any sequence
+that still does not fit is deferred to the CPU phase. The goal is to never abort
+with an OOM on a small card.
 
-### 6. Precisão mista e TF32
+### 6. Mixed precision and TF32
 
-`-precision auto` usa bf16 quando a placa suporta, senão fp16. **O
-classificador BepiPred sempre roda em fp32** — só o encoder muda de precisão.
-TF32 é habilitado para matmul e cuDNN.
+`-precision auto` uses bf16 where the card supports it, otherwise fp16. **The
+BepiPred classifier always runs in fp32** — only the encoder changes precision.
+TF32 is enabled for matmul and cuDNN.
 
-### 7. Escrita do CSV e seleção do top-N
+### 7. CSV writing and top-N selection
 
-A geração do CSV passou a ser por streaming, com um `.cpu().numpy()` por
-proteína em vez de uma indexação CUDA por resíduo. A seleção dos candidatos do
-top-20% virou `argsort` + `set`, no lugar de uma busca O(L²) em lista.
+CSV generation is now streamed, with one `.cpu().numpy()` per protein instead of
+per-residue CUDA indexing. Top-20% candidate selection became `argsort` + `set`
+in place of an O(L²) list lookup.
 
-### 8. Ajustes de leitura do FASTA
+### 8. FASTA reading
 
-`seq += line` em laço (O(L²) por realocação) virou acumulação em lista +
-`"".join`. A validação de aminoácidos virou uma operação de conjuntos.
+`seq += line` in a loop (O(L²) from reallocation) became list accumulation plus
+`"".join`. Amino-acid validation became a set operation.
 
 ---
 
-## Compatibilidade
+## Compatibility
 
-**Nenhum parâmetro existente mudou de nome, de `dest` ou de default.** Toda
-linha de comando que funcionava antes continua funcionando, e o comando que o
-EpiBuilder já emite hoje roda sem nenhuma alteração do lado Java.
+**No existing parameter changed its name, its `dest` or its default.** Every
+command line that worked before still works, and the command EpiBuilder already
+emits today runs unchanged — no Java-side modification required.
 
-Duas mudanças de comportamento observáveis, para registro:
+Two observable behavior changes, for the record:
 
-| | antes | agora |
+| | before | now |
 |---|---|---|
-| `-batch_size` | agrupava N sequências por lote | **aceito mas inerte** — o agrupamento é por `-token_budget`. Mantido para não quebrar chamadores |
-| `-esm_dir` | sempre populado com os `.pt` | aceito e respeitado, mas só é escrito com `-keep_encodings` |
+| `-batch_size` | grouped N sequences per batch | **accepted but inert** — batching is governed by `-token_budget`. Kept so existing callers don't break |
+| `-esm_dir` | always populated with `.pt` files | accepted and honored, but only written with `-keep_encodings` |
 
-Nada no EpiBuilder lê os `.pt` de volta — eles eram escritos e nunca
-consumidos externamente.
+Nothing in EpiBuilder reads those `.pt` files back — they were written and never
+consumed externally.
 
 ---
 
-## Build da imagem Docker
+## Building the Docker image
 
 ```bash
 git clone https://github.com/biosteamifsc/BepiPred3_Custom.git
@@ -138,14 +136,14 @@ cd BepiPred3_Custom
 docker build -t bepipred3-custom:latest .
 ```
 
-A imagem parte de `nvidia/cuda:12.3.2-runtime-ubuntu22.04`, instala
-`torch==2.2.2` e `fair-esm==1.0.3`, e baixa os pesos do ESM-2
-(`esm2_t33_650M_UR50D`, ~2,5 GB) para `/models` em tempo de build — o
-container não precisa de rede em execução. Espere ~2,6 GB de download e vários
-minutos de build.
+The image starts from `nvidia/cuda:12.3.2-runtime-ubuntu22.04`, installs
+`torch==2.2.2` and `fair-esm==1.0.3`, and downloads the ESM-2 weights
+(`esm2_t33_650M_UR50D`, ~2.5 GB) into `/models` at build time — the container
+needs no network at runtime. Expect ~2.6 GB of downloads and a build of several
+minutes.
 
-**Para usar dentro do EpiBuilder:** o Java tem o nome da imagem fixo em
-`bioinfoufsc/bepipred3` (veja `BepiPred3Docker.java`). Retagueie:
+**To use it inside EpiBuilder:** the Java side hardcodes the image name
+`bioinfoufsc/bepipred3` (see `BepiPred3Docker.java`). Retag it:
 
 ```bash
 docker tag bepipred3-custom:latest bioinfoufsc/bepipred3:latest
@@ -153,7 +151,7 @@ docker tag bepipred3-custom:latest bioinfoufsc/bepipred3:latest
 
 ---
 
-## Uso
+## Usage
 
 ```bash
 docker run --rm \
@@ -162,7 +160,7 @@ docker run --rm \
   python3 -u /bepipred3_custom.py -i /data/example.fasta -o /data/results
 ```
 
-Com GPU:
+With a GPU:
 
 ```bash
 docker run --rm --gpus all \
@@ -171,201 +169,204 @@ docker run --rm --gpus all \
   python3 -u /bepipred3_custom.py -i /data/example.fasta -o /data/results
 ```
 
-O `ENTRYPOINT` é vazio de propósito, então o comando precisa ser explícito —
-é assim que o EpiBuilder invoca.
+`ENTRYPOINT` is intentionally empty, so the command must be explicit — this is
+how EpiBuilder invokes it.
 
-A saída é `raw_output.csv` em `-o`: uma linha por resíduo, com o score do
-ensemble, a média móvel e a marcação dos candidatos do top-N%.
+The output is `raw_output.csv` in `-o`: one row per residue, with the ensemble
+score, the rolling average, and the top-N% candidate marking.
 
 ---
 
-## Parâmetros
+## Parameters
 
-### Originais (inalterados)
+### Original (unchanged)
 
-| flag | default | descrição |
+| flag | default | description |
 |---|---|---|
-| `-i` | obrigatório | FASTA de entrada |
-| `-o` | obrigatório | diretório de saída |
-| `-add_seq_len` | false | usa o modelo que inclui o comprimento da sequência |
-| `-esm_dir` | `./esm_encodings` | destino dos embeddings (só com `-keep_encodings`) |
-| `-top` | 0.2 | fração de resíduos marcados como candidatos |
-| `-rolling_window_size` | 9 | janela da média móvel sobre os scores |
-| `-batch_size` | 10 | **inerte**; mantido por compatibilidade |
+| `-i` | required | input FASTA |
+| `-o` | required | output directory |
+| `-add_seq_len` | false | use the model that includes sequence length |
+| `-esm_dir` | `./esm_encodings` | embedding destination (only with `-keep_encodings`) |
+| `-top` | 0.2 | fraction of residues marked as candidates |
+| `-rolling_window_size` | 9 | rolling-average window over the scores |
+| `-batch_size` | 10 | **inert**; kept for compatibility |
 
-### Novos
+### New
 
-| flag | default | descrição |
+| flag | default | description |
 |---|---|---|
-| `-token_budget N` | derivado da VRAM | máximo de resíduos por lote do ESM-2 |
-| `-precision {auto,fp32,fp16,bf16}` | `auto` | precisão do encoder (só GPU). O classificador é sempre fp32 |
-| `-cpu` | off | força CPU mesmo com GPU visível |
-| `-keep_encodings` | off | também grava os embeddings em `-esm_dir` |
+| `-token_budget N` | VRAM-derived | maximum residues per ESM-2 batch |
+| `-precision {auto,fp32,fp16,bf16}` | `auto` | encoder precision (GPU only). The classifier is always fp32 |
+| `-cpu` | off | force CPU even when a GPU is visible |
+| `-keep_encodings` | off | also write the embeddings to `-esm_dir` |
 
-O default de `-token_budget` é escolhido a partir da VRAM total:
+The `-token_budget` default is chosen from total VRAM:
 
-| VRAM | token_budget | comprimento máx. na GPU |
+| VRAM | token_budget | max length on GPU |
 |---|---|---|
 | < 4 GB | 1024 | 768 |
 | 4–10 GB | 4096 | 2048 |
 | 10–24 GB | 8192 | 4096 |
 | ≥ 24 GB | 16384 | 8192 |
 
-Se a VRAM livre não couber os pesos, a execução cai inteiramente para a CPU.
+If free VRAM cannot hold the weights, execution falls back entirely to the CPU.
 
 ---
 
-## Resultados medidos
+## Measured results
 
-Proteoma de referência de *Borrelia burgdorferi* (UniProt UP000001807),
-1273 proteínas / 374.142 aa. **Ambas as rodadas em CPU fp32**, mesmo host
-(16 núcleos), containers idênticos, só os dois `.py` trocados por bind mount.
+*Borrelia burgdorferi* reference proteome (UniProt UP000001807), 1273 proteins /
+374,142 aa. **Both runs on CPU in fp32**, same host (16 cores), identical
+containers, with only the two `.py` files swapped via bind mount.
 
-| métrica | original | otimizado | ganho |
+| metric | original | optimized | gain |
 |---|---|---|---|
-| tempo de parede | 5645 s (1 h 34) | **2572 s (43 min)** | **2,19x** |
-| tempo de CPU | 54.723 s | 29.007 s | 1,89x |
-| núcleos em média | 9,7 | 11,3 | melhor paralelismo |
-| pico de RAM | **22,23 GB** | **5,96 GB** | 3,7x menos |
-| pico em `/esm_encodings` | **39,42 GB** | **0** | eliminado |
-| resíduos na saída | 374.141 | 374.141 | idêntico |
+| wall time | 5645 s (1 h 34) | **2572 s (43 min)** | **2.19x** |
+| CPU time | 54,723 s | 29,007 s | 1.89x |
+| average cores | 9.7 | 11.3 | better parallelism |
+| peak RAM | **22.23 GB** | **5.96 GB** | 3.7x less |
+| peak `/esm_encodings` | **39.42 GB** | **0** | eliminated |
+| residues in output | 374,141 | 374,141 | identical |
 
-### Equivalência numérica — todos os 374.142 resíduos
+### Numerical equivalence — all 374,142 residues
 
 ```
-score         max|Δ| = 3,65e-06   média|Δ| = 3,79e-08   r = 1,00000000
-linear score  max|Δ| = 1,81e-06   média|Δ| = 1,98e-08   r = 1,00000000
+score         max|Δ| = 3.65e-06   mean|Δ| = 3.79e-08   r = 1.00000000
+linear score  max|Δ| = 1.81e-06   mean|Δ| = 1.98e-08   r = 1.00000000
 
-resíduos que trocam de classe no limiar 0,1512:   0  (0,0000%)
-Jaccard do top-20% por proteína:  média 1,0000   mín 1,0000   1273/1273 idênticas
+residues changing class at threshold 0.1512:   0  (0.0000%)
+per-protein Jaccard of the top 20%:  mean 1.0000   min 1.0000   1273/1273 identical
 ```
 
-O desvio está no nível do ruído de ponto flutuante (ordem de soma nos lotes),
-nenhum resíduo muda de classificação e a seleção do top-20% é idêntica em
-todas as proteínas.
+The deviation sits at floating-point noise level (summation order within
+batches), no residue changes classification, and the top-20% selection is
+identical across every protein.
 
-O ganho se manteve em três escalas: **2,30x** (100 proteínas), **2,31x**
-(300) e **2,19x** (1273).
+The gain held at three scales: **2.30x** (100 proteins), **2.31x** (300) and
+**2.19x** (1273).
 
-Dados brutos em [`benchmark/results/`](benchmark/results/).
+Raw data in [`benchmark/results/`](benchmark/results/).
 
 ---
 
-## Estado da GPU
+## GPU status
 
-**Não há nenhuma medição em GPU.** O ganho de 2,19x acima é **inteiramente
-algorítmico, em CPU**.
+**There is no GPU measurement at all.** The 2.19x above is **entirely
+algorithmic, on CPU**.
 
-O que foi observado durante o desenvolvimento, numa NVIDIA MX570 (2 GB,
-limite de 30 W): o encoder em fp16 na GPU ficou cerca de **3x** mais rápido
-que na CPU, de forma reprodutível. Esse número é de uma placa de notebook
-pequena, com a maioria das sequências longas caindo na fase de CPU por falta
-de VRAM — não é indicativo do que uma placa de datacenter faria.
+What was observed during development, on an NVIDIA MX570 (2 GB, 30 W cap): the
+encoder in fp16 on the GPU was roughly **3x** faster than on the CPU,
+reproducibly. That number comes from a small laptop card with most long
+sequences falling back to the CPU phase for lack of VRAM — it is not indicative
+of what a datacenter card would do.
 
-O caso em GPU do benchmark completo não executou: o driver CUDA do host ficou
-em estado inválido (`CUDA unknown error`) e o script registrou isso em vez de
-produzir um número ruim.
+The GPU case of the full benchmark did not run: the host's CUDA driver entered an
+invalid state (`CUDA unknown error`), and the script recorded that rather than
+producing a bad number.
 
-Em consequência, **o plano de duas fases e o fallback de OOM descritos no item
-5 não foram validados em hardware com GPU.** É a única parte das mudanças sem
-validação end-to-end. Quem for rodar em GPU deve tratá-los como não testados.
+As a consequence, **the two-phase plan and the OOM fallback described in item 5
+have not been validated on GPU hardware.** That is the only part of these changes
+without end-to-end validation. Anyone running on a GPU should treat them as
+untested.
 
 ---
 
-## Reproduzir o benchmark
+## Reproducing the benchmark
 
 ```bash
 docker build -t bepipred3-custom:latest .
 ./benchmark/scripts/run_full_proteome.sh
 ```
 
-O script roda os dois casos em sequência, no mesmo container base, trocando
-apenas os dois `.py` por bind mount — então a imagem, os pesos e as versões de
-biblioteca são bit-a-bit as mesmas nas duas rodadas. A versão nova vem da raiz
-do repositório; a antiga, de `benchmark/scripts/old/`. Ele:
+The script runs both cases in sequence on the same base container, swapping only
+the two `.py` files via bind mount — so the image, the weights and the library
+versions are bit-for-bit identical across runs. The new version comes from the
+repository root, the old one from `benchmark/scripts/old/`. The script:
 
-- amostra memória e CPU a cada 5 s lendo o **cgroup do host**, sem custo para
-  o container;
-- mede `/esm_encodings` com `docker exec du` só a cada 60 s, para não penalizar
-  injustamente a rodada antiga;
-- testa a GPU antes de tentar o caso opcional em GPU;
-- roda a comparação numérica no fim.
+- samples memory and CPU every 5 s by reading the **host cgroup**, at zero cost
+  to the container;
+- measures `/esm_encodings` with `docker exec du` only every 60 s, so the old run
+  is not unfairly penalized;
+- tests the GPU before attempting the optional GPU case;
+- runs the numerical comparison at the end.
 
-Variáveis de ambiente: `BP3_IMAGE`, `BP3_FASTA`, `BP3_BENCH_OUT`.
+Environment variables: `BP3_IMAGE`, `BP3_FASTA`, `BP3_BENCH_OUT`.
 
-Saída por caso: `raw_output.csv`, `run.log`, `metrics.txt`, `stats.tsv`
-(série temporal), `container_id`.
+Per-case output: `raw_output.csv`, `run.log`, `metrics.txt`, `stats.tsv`
+(time series), `container_id`.
 
-O FASTA usado está em [`benchmark/input/`](benchmark/input/). São 1273 das
-1291 proteínas do proteoma: 18 foram excluídas por conterem aminoácidos não
-padrão (17 com `X`, 1 com `B`) — a lista e o motivo estão em
-`excluded_sequences.txt`. Essa exclusão foi necessária porque
-`check_accepted_AAs` chama `sys.exit`, então **nenhuma** das duas versões
-processa o arquivo cru do UniProt.
+The FASTA used is in [`benchmark/input/`](benchmark/input/). It holds 1273 of the
+proteome's 1291 proteins: 18 were excluded for containing non-standard amino
+acids (17 with `X`, 1 with `B`) — the list and the reason are in
+`excluded_sequences.txt`. The exclusion was necessary because
+`check_accepted_AAs` calls `sys.exit`, so **neither** version can process the raw
+UniProt file.
 
-Os `raw_output.csv` completos (24 MB cada) não estão no repositório; rode o
-script para regerá-los.
+The full `raw_output.csv` files (24 MB each) are not in the repository; run the
+script to regenerate them.
 
----
-
-## Limitações conhecidas
-
-Coisas identificadas e **não** corrigidas aqui, porque estão fora deste
-repositório ou não pôde ser validadas:
-
-1. **Aminoácidos não padrão abortam a execução.** `check_accepted_AAs` chama
-   `sys.exit` ao ver um `X` ou `B`. Qualquer proteoma real do UniProt tem
-   alguns. Isso é comportamento do original, preservado aqui — mas significa
-   que o pipeline falha em entradas legítimas se não houver filtragem a
-   montante.
-
-2. **Um container por lote, no lado Java do EpiBuilder.** `Bepipred3.java`
-   divide o FASTA em lotes de `-s` e sobe **um container por lote**. O
-   overhead fixo medido é de ~14 s por invocação (9,9 s só para carregar os
-   pesos do ESM-2). Com `-s 5` neste proteoma seriam 255 containers, ~1 h só
-   de reinicialização, somada aos 43 min de trabalho útil. Nada disso está
-   neste repositório.
-
-3. **`--use-gpu` tem default `false`** no EpiBuilder, e `epitope.nf` nunca
-   passa a flag. Então mesmo com o bug da GPU corrigido, o pipeline continua
-   indo para a CPU até que isso mude.
-
-4. **A fase de GPU não foi testada** — veja [Estado da GPU](#estado-da-gpu).
+> Note: the benchmark scripts, their comments and the generated `metrics.txt`
+> files are in Portuguese.
 
 ---
 
-## Procedência do código
+## Known limitations
+
+Things identified and **not** fixed here, either because they live outside this
+repository or because they could not be validated:
+
+1. **Non-standard amino acids abort the run.** `check_accepted_AAs` calls
+   `sys.exit` on seeing an `X` or `B`. Any real UniProt proteome contains some.
+   This is the original's behavior, preserved here — but it means the pipeline
+   fails on legitimate input unless something upstream filters it.
+
+2. **One container per batch, on EpiBuilder's Java side.** `Bepipred3.java`
+   splits the FASTA into batches of `-s` and starts **one container per batch**.
+   Measured fixed overhead is ~14 s per invocation (9.9 s just to load the ESM-2
+   weights). With `-s 5` on this proteome that is 255 containers, ~1 h of pure
+   startup on top of the 43 min of useful work. None of this lives in this
+   repository.
+
+3. **`--use-gpu` defaults to `false`** in EpiBuilder, and `epitope.nf` never
+   passes the flag. So even with the GPU bug fixed, the pipeline keeps going to
+   the CPU until that changes.
+
+4. **The GPU path is untested** — see [GPU status](#gpu-status).
+
+---
+
+## Code provenance
 
 ```
 bepipred3.zip  (DTU Health Tech, BepiPred-3.0)
-      │          bundle original: bp3/, BP3Models/ (5 folds × 2 arquiteturas)
+      │          original bundle: bp3/, BP3Models/ (5 folds × 2 architectures)
       ▼
-EpiBuilder HEAD  — acrescenta o parâmetro batch_size
-      │          (é a linha de base "antiga" do benchmark,
-      │           em benchmark/scripts/old/)
+EpiBuilder HEAD  — adds the batch_size parameter
+      │          (this is the benchmark's "old" baseline,
+      │           in benchmark/scripts/old/)
       ▼
-este repositório — as 8 mudanças descritas acima
-                 (bepipred3.py, bepipred3_custom.py na raiz)
+this repository  — the 8 changes described above
+                 (bepipred3.py, bepipred3_custom.py at the root)
 ```
 
-O `Dockerfile` descompacta o zip e **sobrescreve** `/bp3/bepipred3.py` com a
-versão da raiz deste repositório; a cópia dentro do zip fica sem uso. Os pesos
-do ensemble (`BP3Models/`) vêm do zip, intactos.
+The `Dockerfile` unpacks the zip and then **overwrites** `/bp3/bepipred3.py` with
+the version from this repository's root; the copy inside the zip goes unused. The
+ensemble weights (`BP3Models/`) come from the zip untouched.
 
 ---
 
-## Licença e citação
+## License and citation
 
-Os pesos e o código do BepiPred-3.0 são da DTU Health Tech, para **uso
-acadêmico e de pesquisa**. Para uso comercial, contate a DTU Health Tech.
-Veja [`LICENSE`](LICENSE).
+The BepiPred-3.0 code and weights belong to DTU Health Tech and are for
+**academic and research use**. For commercial use, contact DTU Health Tech. See
+[`LICENSE`](LICENSE).
 
-Cite o trabalho original:
+Please cite the original work:
 
 > Clifford JN, Høie MH, Deleuran S, Peters B, Nielsen M, Marcatili P.
 > **BepiPred-3.0: Improved B-cell epitope prediction using protein language
 > models.** *Protein Sci.* 2022 Dec;31(12):e4497. doi: 10.1002/pro.4497.
 > PMID: 36366745; PMCID: PMC9679979.
 
-Serviço original:
+Original service:
 <https://services.healthtech.dtu.dk/services/BepiPred-3.0/>
