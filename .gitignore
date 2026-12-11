@@ -1,0 +1,12 @@
+# saidas de execucao
+esm_encodings/
+/results/
+raw_output.csv
+*.pt
+
+# rodadas do benchmark (geradas por run_full_proteome.sh)
+benchmark/run-*/
+
+__pycache__/
+*.pyc
+.DS_Store

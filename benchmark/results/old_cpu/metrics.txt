@@ -1,0 +1,16 @@
+caso:                 old_cpu
+script:               /home/renato/bepipred-bench-20261209/scripts/old
+flags docker:         (nenhuma)
+flags bepipred:       (nenhuma)
+exit code:            0
+tempo de parede:      5645 s   (94.1 min / 1.57 h)
+pico de memoria RAM:  22234832896 bytes   (22.23 GB)
+tempo de CPU:         54723 s   (9.7 nucleos em media)
+pico /esm_encodings:  39420080253 bytes   (39.42 GB)
+residuos no csv:      374141
+amostras coletadas:   1118 (intervalo de 5 s)
+serie temporal:       stats.tsv (epoch, mem_bytes, cpu_usec, esm_encodings_bytes)
+
+Nota: os valores derivados da versao anterior deste arquivo estavam truncados
+para inteiro por um problema de locale no printf (decimal com virgula). Os
+numeros acima foram recalculados a partir de stats.tsv e do cgroup.

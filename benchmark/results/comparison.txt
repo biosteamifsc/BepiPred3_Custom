@@ -1,0 +1,9 @@
+
+### old_cpu  vs  new_cpu (referencia) ###
+  residuos comparados: 374142   proteinas: 1273
+  residuos (letra) divergentes: 0
+  score         max|delta|=3.651e-06  media|delta|=3.787e-08  p99=1.937e-07  r=1.00000000
+  score         residuos que trocam de classe em 0.1512: 0 (0.0000%)
+  linear score  max|delta|=1.806e-06  media|delta|=1.977e-08  p99=9.479e-08  r=1.00000000
+  linear score  residuos que trocam de classe em 0.1512: 0 (0.0000%)
+  Jaccard do top-20% por proteina: media=1.0000  min=1.0000  proteinas identicas=1273/1273

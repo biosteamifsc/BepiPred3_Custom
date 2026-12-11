@@ -1,0 +1,22 @@
+Sequencias excluidas por conterem aminoacidos nao-padrao (X, B).
+O BepiPred (original e otimizado) aborta com sys.exit nesses casos,
+portanto nenhuma das duas rodadas poderia processar o arquivo bruto.
+
+sp|O51272|FTSK_BORBU DNA translocase FtsK OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=ftsK PE=3 SV=1
+sp|O51291|NADK_BORBU NAD kinase OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=nadK PE=3 SV=2
+sp|O51776|UVRB_BORBU UvrABC system protein B OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=uvrB PE=3 SV=1
+tr|O50166|O50166_BORBU Magnesium transporter MgtE OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=mgtE PE=3 SV=1
+sp|O51118|VATI_BORBU V-type ATP synthase subunit I OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=atpI PE=3 SV=1
+sp|O51206|RL20_BORBU Large ribosomal subunit protein bL20 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=rplT PE=1 SV=1
+sp|O51215|PRMC_BORBU Release factor glutamine methyltransferase OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=prmC PE=3 SV=1
+sp|O51572|APEB_BORBU Probable M18 family aminopeptidase 2 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=apeB PE=3 SV=1
+sp|O51596|SECD_BORBU Protein translocase subunit SecD OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=secD PE=3 SV=2
+tr|O50695|O50695_BORBU Transposase, family OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_H40 PE=4 SV=1
+tr|O50796|O50796_BORBU Antigen P35 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_J41 PE=4 SV=1
+sp|O51195|Y173_BORBU Uncharacterized protein BB_0173 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_0173 PE=4 SV=1
+sp|O51226|Y208_BORBU Uncharacterized protein BB_0208 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_0208 PE=4 SV=1
+tr|O51296|O51296_BORBU Conserved hypothetical integral membrane protein OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_0316 PE=4 SV=1
+sp|O51481|Y531_BORBU Uncharacterized protein BB_0531 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_0531 PE=3 SV=1
+tr|O51486|O51486_BORBU Zinc protease, putative OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_0536 PE=3 SV=1
+sp|O51693|Y752_BORBU Uncharacterized protein BB_0752 OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_0752 PE=4 SV=1
+tr|Q9S016|Q9S016_BORBU Outer membrane protein OS=Borreliella burgdorferi (strain ATCC 35210 / DSM 4680 / CIP 102532 / B31) OX=224326 GN=BB_T07 PE=4 SV=1
